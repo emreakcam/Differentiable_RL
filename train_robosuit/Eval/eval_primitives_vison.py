@@ -26,8 +26,13 @@ over 100 trials). Suppress it with --no-viewer.
 
 Recording: the same replays are rendered into one mp4 per task,
 eval_<task>.mp4 next to the checkpoint, framed green/red by the terminal
-segment's criterion — in a separate process, by Eval/record_replays.py. Works
-headless (--no-viewer); suppress with --no-record.
+segment's criterion — in a separate process, by Eval/record_replays.py. It
+works headless (--no-viewer) and in multi-task evals, where there is no viewer
+and a fixed workspace camera is used; --gif adds eval_<task>.gif, and
+--no-record turns it off.
+
+    python eval_primitives_vison.py --run all --gif \\
+        --tasks reach,cube_stacking,pick_and_place,drawer_open,drawer_close,window_open,window_close,dial_turn,door_open
 """
 import sys, os
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -112,6 +117,8 @@ parser.add_argument("--render-every", type=int, default=20, metavar="N",
                          "20: env 0 of each 20-env batch); 0 disables")
 parser.add_argument("--no-record", action="store_true",
                     help="don't write the replays to eval_<task>.mp4")
+parser.add_argument("--gif", action="store_true",
+                    help="also write eval_<task>.gif beside each mp4")
 args = parser.parse_args()
 
 # Eval covers retired tasks too: they are excluded from a training sweep, not
@@ -166,8 +173,10 @@ OBS_RMS_PATH = _find_ckpt(_RUN_DIR, "_obs_rms.pkl", args.obs_rms)
 USE_VIEWER = (len(TASK_NAMES) == 1 and not args.no_viewer
               and args.render_every > 0)
 FFMPEG = shutil.which("ffmpeg")
-RECORD = (len(TASK_NAMES) == 1 and not args.no_record
-          and args.render_every > 0 and FFMPEG is not None)
+# Recording needs no display and is built per task, so unlike the viewer it
+# also serves a multi-task eval — one video per task of a jointly trained run.
+RECORD = (not args.no_record and args.render_every > 0
+          and FFMPEG is not None)
 VIDEO_DIR = os.path.dirname(os.path.abspath(PARAMS_PATH))
 
 
@@ -182,9 +191,10 @@ print(f"  Viewer: "
       + (f"on (one replay per {args.render_every} trials)" if USE_VIEWER else
          "off  (multi-task eval)" if len(TASK_NAMES) > 1 else "off"))
 print(f"  Record: "
-      + (f"on → {VIDEO_DIR}/eval_<task>.mp4" if RECORD else
+      + (f"on → {VIDEO_DIR}/eval_<task>.mp4" + (" + .gif" if args.gif else "")
+         if RECORD else
          "off  (ffmpeg not found)" if FFMPEG is None and not args.no_record
-         and len(TASK_NAMES) == 1 else "off"))
+         else "off"))
 print("=" * 74)
 
 
@@ -336,8 +346,8 @@ class TrajectoryRecorder:
     geoms black on a two-GPU machine. See that file.
     """
 
-    def __init__(self, task, path):
-        self.task, self.path = task, path
+    def __init__(self, task, path, gif=False):
+        self.task, self.path, self.gif = task, path, gif
         self.qpos, self.mocap, self.ok, self.cams = [], [], [], []
 
     def record(self, qpos, mocap_pos=None, ok=True, cam=None):
@@ -362,7 +372,7 @@ class TrajectoryRecorder:
                      cam=np.stack(self.cams))
             subprocess.run([sys.executable,
                             os.path.join(_HERE, "record_replays.py"),
-                            npz, self.path])
+                            npz, self.path] + (["--gif"] if self.gif else []))
         finally:
             os.remove(npz)
 
@@ -411,7 +421,7 @@ for name in TASK_NAMES:
     if RECORD:
         try:
             recorder = TrajectoryRecorder(
-                t, os.path.join(VIDEO_DIR, f"eval_{name}.mp4"))
+                t, os.path.join(VIDEO_DIR, f"eval_{name}.mp4"), gif=args.gif)
         except Exception as e:                               # noqa: BLE001
             print(f"! could not start recording ({e!r}); continuing without. "
                   f"Pass --no-record to skip this attempt.")
